@@ -714,7 +714,9 @@ def test_forecasts_preserve_exact_review_and_fixture_lineage(
     now = datetime.now(UTC)
     repo.put("model_release", args["model_id"], {"status": "revoked"}, available_at=now)
     fixture = repo.get("match", "future")["payload"]
-    repo.put("match", "future", {**fixture, "correction": True}, available_at=now)
+    repo.put("match", "future", {
+        **fixture, "match": {**fixture["match"], "status": "cancelled"}, "correction": True,
+    }, available_at=now)
     report = forecast_lineage(repo, forecast["forecast_id"])
     assert report["status"] == "resolved"
     resolved = {row["role"]: row["record_id"] for row in report["records"]}
@@ -722,9 +724,32 @@ def test_forecasts_preserve_exact_review_and_fixture_lineage(
         assert resolved.pop("market_record_id") == market_id
     assert resolved == expected
     assert all("payload" not in row for row in report["records"])
+    from football_analytics.services.replay import replay_forecast
+
+    # A newly committed, backdated quote must not enter a historical replay,
+    # including forecasts that originally had no market annotation at all.
+    earlier = args["now"] - timedelta(seconds=1)
+    repo.put("odds", "backdated-extra", {
+        "match_id": "future", "market_source_id": "new-book",
+        "home_decimal_odds": 1.5, "draw_decimal_odds": 4.0, "away_decimal_odds": 6.0,
+        "score_basis": "regulation_time",
+        "metadata": {"source": "synthetic", "ingested_at": earlier.isoformat(),
+                     "available_at": earlier.isoformat(), "leakage_risk": "safe"},
+    }, available_at=earlier, recorded_at=earlier)
+    boundary = repo.snapshot_sequence()
+    replay = replay_forecast(repo, forecast["forecast_id"])
+    assert replay["status"] == "matched"
+    assert replay["changed_fields"] == []
+    assert replay["replayed_forecast_id"] == forecast["forecast_id"]
+    assert repo.snapshot_sequence() == boundary
+    main(["replay-forecast", "--database", str(repo.path),
+          "--forecast-id", forecast["forecast_id"]])
+    assert json.loads(capsys.readouterr().out) == replay
+
     backup = tmp_path / "lineage-backup"
     repo.backup(backup)
     assert forecast_lineage(Repository(backup), forecast["forecast_id"]) == report
+    assert replay_forecast(Repository(backup), forecast["forecast_id"]) == replay
     main(["forecast-lineage", "--database", str(repo.path),
           "--forecast-id", forecast["forecast_id"]])
     assert json.loads(capsys.readouterr().out) == report
@@ -734,6 +759,7 @@ def test_forecasts_preserve_exact_review_and_fixture_lineage(
     client.headers["Authorization"] = "Bearer lineage-api-secret-key-24-chars"
     assert client.get("/api/v1" + path).json() == report
     assert client.get(path).json() == report
+    assert client.get("/api/v1" + path.removesuffix("/lineage") + "/replay").json() == replay
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt"])
@@ -756,6 +782,10 @@ def test_lineage_refuses_damaged_historical_input(setup, damage):
     assert response.status_code == 503
     assert response.headers["X-Request-ID"]
     assert response.json() == {"detail": "Storage unavailable; operation not confirmed"}
+    replay = TestClient(app).get(
+        "/api/v1/predictions/" + forecast["forecast_id"] + "/replay"
+    )
+    assert replay.status_code == 503
 
 
 def test_legacy_forecast_lineage_is_explicitly_unavailable(tmp_path):
@@ -779,3 +809,72 @@ def test_exact_revision_lookup_preserves_temporal_visibility(tmp_path):
     assert repo.get_record(old, as_of=second)["payload"] == {"v": 1}
     with pytest.raises(KeyError):
         repo.get_record(new, as_of=first)
+
+
+
+def test_replay_mismatch_reports_fields_without_publication(setup, tmp_path, monkeypatch, capsys):
+    from football_analytics.services import replay
+    from football_analytics.services.serving import predict_and_publish
+
+    repo, args, _ = setup
+    stored = predict_and_publish(
+        repo, model_id=args["model_id"], match_id="future", now=args["now"],
+        max_model_age_days=5000,
+    )
+    original = replay.forecast_match
+    def changed_implementation(*positional, **kwargs):
+        result = original(*positional, **kwargs)
+        result["probabilities"]["home_win"] += 0.001
+        result["probabilities"]["draw"] -= 0.001
+        return result
+    monkeypatch.setattr(replay, "forecast_match", changed_implementation)
+    boundary = repo.snapshot_sequence()
+    report = replay.replay_forecast(repo, stored["forecast_id"])
+    assert report["status"] == "mismatch"
+    assert report["changed_fields"] == ["probabilities"]
+    assert report["replayed_forecast_id"] != stored["forecast_id"]
+    output = tmp_path / "mismatch.json"
+    with pytest.raises(SystemExit) as exc:
+        main(["replay-forecast", "--database", str(repo.path),
+              "--forecast-id", stored["forecast_id"], "--output", str(output)])
+    assert exc.value.code == 1
+    assert json.loads(output.read_text()) == report
+    assert json.loads(capsys.readouterr().out) == report
+    assert repo.snapshot_sequence() == boundary
+    assert repo.get("forecast", stored["forecast_id"])["payload"] == json_safe(stored)
+
+
+def test_replay_without_lineage_emits_unavailable_report(tmp_path, capsys):
+    from football_analytics.services.replay import replay_forecast
+
+    repo = Repository(tmp_path / "db")
+    repo.put("forecast", "legacy", {}, available_at=datetime.now(UTC))
+    assert replay_forecast(repo, "legacy")["status"] == "unavailable"
+    with pytest.raises(SystemExit) as exc:
+        main(["replay-forecast", "--database", str(repo.path), "--forecast-id", "legacy"])
+    assert exc.value.code == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "legacy_or_research_forecast"
+
+
+
+def test_replay_rejects_revisions_unavailable_at_prediction_time(setup):
+    from football_analytics.services.lineage import attach_operational_lineage
+    from football_analytics.services.replay import replay_forecast
+    from football_analytics.services.serving import predict_and_publish
+
+    repo, args, _ = setup
+    stored = predict_and_publish(
+        repo, model_id=args["model_id"], match_id="future", now=args["now"],
+        max_model_age_days=5000,
+    )
+    later = datetime.now(UTC)
+    metrics = repo.put("model_metrics", args["model_id"], {"later": True}, available_at=later)
+    refs = dict(stored["operational_lineage"])
+    refs.pop("schema_version")
+    refs["metrics_record_id"] = metrics
+    invalid = attach_operational_lineage(stored, **refs)
+    repo.put("forecast", invalid["forecast_id"], invalid, available_at=later)
+    boundary = repo.snapshot_sequence()
+    with pytest.raises(RepositoryIntegrityError, match="prediction time"):
+        replay_forecast(repo, invalid["forecast_id"])
+    assert repo.snapshot_sequence() == boundary

@@ -269,3 +269,36 @@ revision table can be downloaded as JSON. Legacy/research forecasts display an
 explicit unavailable message. Each inspection requests the current audit from the
 API; prior successful results are not reused after a failed request or after
 selecting another forecast. Historical resolution does not assert current approval.
+
+## Read-only forecast replay
+
+`football-analytics replay-forecast --database outputs/platform.sqlite3
+--forecast-id <id>` recomputes an operational forecast from its exact recorded
+model/fixture and selected odds revisions, using its original prediction time and
+method. The same report is available at authenticated
+`GET /api/v1/predictions/{forecast_id}/replay` and the compatibility alias.
+Replay performs inference and publishes no operational records. It does not require
+current model approval; it is historical audit, not permission to serve again.
+
+Reports contain `status`, `forecast_id`, `replayed_forecast_id`, `changed_fields`
+and referenced input IDs. `matched` requires exact JSON content identity, including
+feature explanations, probabilities, market comparison and operational lineage.
+`mismatch` reports which top-level fields differ. The CLI emits the report and exits
+0 on a match, 1 for mismatch or unavailable lineage, and 2 for operational failures.
+`--output` optionally exports the report through immutable file publication. The
+API returns 200 for comparison reports and 503 for missing/corrupt referenced data.
+References unavailable at the original prediction time are rejected.
+
+New backdated quotes, replacement fixtures and current release decisions cannot
+enter replay. Market consensus now aggregates in bookmaker-ID order to make
+serving and selected-record replay independent of iteration order. Historical
+forecasts made before this ordering rule may differ in floating-point rounding;
+such differences are reported rather than hidden. Older/research forecasts without
+exact operational references return `unavailable`; replay does not invent lineage.
+
+Comparison uses the current implementation and installed runtime. A mismatch may
+reflect implementation or numerical changes and is not automatically evidence of
+stored-data corruption. An exact match is a reproducibility check, not evidence of
+predictive skill, licensing clearance or current serving eligibility. Full historical
+runtime reconstruction and numerical tolerance-based certification are outside this
+command. Replay has inference cost and no declared latency SLO.

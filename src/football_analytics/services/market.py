@@ -1,6 +1,8 @@
 """Operational market enrichment selects only snapshots known at forecast time."""
 
+from collections.abc import Iterable
 from datetime import datetime
+from typing import Any
 
 from football_analytics.data.contracts import LeakageRisk
 from football_analytics.data.serialization import metadata_from_dict
@@ -10,8 +12,15 @@ from football_analytics.storage.repository import Repository
 
 
 def attach_market(repo: Repository, forecast: dict, as_of: datetime) -> dict:
+    return attach_market_records(forecast, as_of, repo.scan("odds", as_of=as_of))
+
+
+def attach_market_records(
+    forecast: dict, as_of: datetime, records: Iterable[dict[str, Any]],
+) -> dict:
+    """Enrich only from supplied revisions; replay never scans current odds."""
     snapshots: dict[str, tuple[datetime, MarketSnapshotObservation, str]] = {}
-    for record in repo.scan("odds", as_of=as_of):
+    for record in records:
         row = dict(record["payload"])
         if row.pop("score_basis", "unknown") != "regulation_time":
             continue
@@ -29,7 +38,10 @@ def attach_market(repo: Repository, forecast: dict, as_of: datetime) -> dict:
             snapshots[snapshot.market_source_id] = (available, snapshot, record["record_id"])
     if not snapshots:
         return forecast
-    values = [devig_decimal_odds(item[1]).probabilities.as_tuple() for item in snapshots.values()]
+    values = [
+        devig_decimal_odds(snapshots[source][1]).probabilities.as_tuple()
+        for source in sorted(snapshots)
+    ]
     keys = ("home_win", "draw", "away_win")
     fair = {key: sum(v[i] for v in values) / len(values) for i, key in enumerate(keys)}
     body = {k: v for k, v in forecast.items() if k != "forecast_id"}

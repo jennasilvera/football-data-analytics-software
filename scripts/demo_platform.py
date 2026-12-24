@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from football_analytics.api.main import create_app
 from football_analytics.config import Settings
+from football_analytics.services.replay import replay_forecast
 from football_analytics.storage.repository import Repository
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,6 +124,8 @@ def main():
         command("build-features", "--match-id", match_id)
         forecast = command("predict", "--model-id", model_id, "--match-id", match_id)
         assert abs(sum(forecast["probabilities"].values()) - 1) < 1e-12
+        replay = command("replay-forecast", "--forecast-id", forecast["forecast_id"])
+        assert replay["status"] == "matched"
         batch_options = [
             "--model-id", model_id, "--run-id", "synthetic-daily-acceptance",
             "--from-date", now.date().isoformat(),
@@ -155,6 +158,9 @@ def main():
             command("approve-model", "--model-id", model_id, "--reason", "Reviewed new evidence")
             command("revoke-model", "--model-id", model_id, "--reason", "Synthetic revocation test")
             assert client.post("/api/v1/predict", json=request).status_code == 409
+            assert client.get(
+                f"/api/v1/predictions/{forecast['forecast_id']}/replay"
+            ).json() == replay
             command("approve-model", "--model-id", model_id, "--reason", "Synthetic recovery test")
             assert client.post("/api/v1/predict", json=request).status_code == 200
         backup = work / "recovery.sqlite3"
@@ -162,6 +168,7 @@ def main():
         restored = Repository(backup)
         assert restored.scan("forecast") == repo.scan("forecast")
         assert restored.scan("forecast_batch") == repo.scan("forecast_batch")
+        assert replay_forecast(restored, forecast["forecast_id"]) == replay
         print(
             json.dumps(
                 {
