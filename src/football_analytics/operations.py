@@ -41,6 +41,7 @@ COMMANDS = {
     "predict-batch",
     "batch-report",
     "forecast-lineage",
+    "replay-forecast",
     "update-ratings",
     "team-report",
     "match-report",
@@ -104,7 +105,7 @@ def parser() -> argparse.ArgumentParser:
             c.add_argument("--model-id", required=True)
         if name in ("predict", "match-report", "match-history", "build-features"):
             c.add_argument("--match-id", required=True)
-        if name == "forecast-lineage":
+        if name in ("forecast-lineage", "replay-forecast"):
             c.add_argument("--forecast-id", required=True)
         if name in ("predict-batch", "batch-report"):
             c.add_argument("--run-id", required=True)
@@ -146,6 +147,8 @@ def run(argv: list[str]) -> None:
             if getattr(args, "output", None) and args.command != "backup":
                 publish_immutable(args.output, encoded)
             print(encoded.decode())
+            if args.command == "replay-forecast" and result["status"] != "matched":
+                p.exit(1, "Forecast replay did not match; inspect the report.\n")
             if args.command == "validate-data" and not result["valid"]:
                 p.exit(1, "Validation failed; inspect report issues. No records ingested.\n")
             if args.command == "predict-batch" and result.get("status") == "failed":
@@ -379,6 +382,10 @@ def execute(args, repo: Repository, now: datetime):
             expected_records=expected if command == "approve-model" else None,
         )
         return {"model_id": args.model_id, **release}
+    if command == "replay-forecast":
+        from football_analytics.services.replay import replay_forecast
+
+        return replay_forecast(repo, args.forecast_id)
     if command == "forecast-lineage":
         from football_analytics.services.lineage import forecast_lineage
 

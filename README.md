@@ -58,9 +58,12 @@ football-analytics ingest-results --help
 football-analytics predict --help
 football-analytics match-history --help
 football-analytics forecast-lineage --help
+football-analytics replay-forecast --help
 ```
 
 Daily fixture windows can be forecast atomically with `predict-batch`; durable run IDs support retries and the dashboard exposes batch audits. See the [native daily runbook](docs/daily_forecast_runbook.md).
+
+Stored operational forecasts can be replayed from their exact input revisions with `replay-forecast`; the report checks content identity without publishing a forecast.
 
 Forecast views include an on-demand input-revision report and JSON download, with an explicit distinction between historical lineage and current approval.
 

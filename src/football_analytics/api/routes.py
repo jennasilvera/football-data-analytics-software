@@ -164,6 +164,12 @@ def create_router(repo: Repository, settings: Settings) -> APIRouter:
 
         return forecast_lineage(repo, forecast_id)
 
+    @router.get("/predictions/{forecast_id}/replay", dependencies=auth)
+    def prediction_replay(forecast_id: str):
+        from football_analytics.services.replay import replay_forecast
+
+        return replay_forecast(repo, forecast_id)
+
     @router.get("/forecast-batches", dependencies=auth)
     def forecast_batches(
         limit: int = Query(100, ge=1, le=1000),

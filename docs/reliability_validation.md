@@ -125,3 +125,13 @@ exact inputs after model revocation, switch to an older forecast without lineage
 and repeat inspection after a referenced record is deleted or corrupted. Historical
 inputs must remain visibly distinct from current approval, and a failed inspection
 must not retain a previously successful report or appear as legacy unavailability.
+
+Forecast replay acceptance covers single and batch forecasts with/without selected
+odds after fixture correction and release revocation, newly committed backdated
+quotes, backup restore, CLI/API parity and unchanged record high-water marks. A
+deliberately changed inference implementation must report mismatched fields and
+CLI exit 1 without altering stored forecasts. Missing/corrupt references fail as
+storage errors and references newer than prediction time are rejected. Market
+aggregation is checked for consistent results from selected versus superseded
+records in different orders. Exact replay is runtime-specific reproducibility,
+not empirical predictive validation.
